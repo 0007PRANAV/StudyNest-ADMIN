@@ -489,6 +489,17 @@
           <button class="btn btn-danger" onclick="resetAdminCache()">Clear Cache</button>
         </div>
       </div>
+      <div class="card mt-16" id="emailSetupCard">
+        <div class="card-title">📧 Email delivery</div>
+        <div id="emailStatus" style="font-size:0.85rem;color:#8b949e;margin-bottom:12px;">Checking…</div>
+        <div style="font-size:0.8rem;color:#8b949e;line-height:1.7;">
+          Students always get an in-app 🔔 notification. To also send a real email on approve/decline, add <b>one</b> of these in the main app's Vercel → Settings → Environment Variables, then redeploy:
+          <br>• <code>RESEND_API_KEY</code> + <code>NOTIFY_FROM</code> (recommended, free tier available)<br>
+          • <code>BREVO_API_KEY</code> + <code>NOTIFY_FROM</code><br>
+          • <code>EMAIL_WEBHOOK_URL</code> (any webhook that accepts JSON)
+        </div>
+        <button class="btn btn-ghost mt-16" onclick="loadEmailStatus()">Recheck status</button>
+      </div>
       <div class="card mt-16">
         <div class="card-title">Database Tables</div>
         <div style="font-size: 0.85rem; color: #8b949e; margin-bottom: 12px;">
@@ -717,6 +728,20 @@ function showPage(id, btn) {
   if (id === 'pageAnnouncements') loadAnnouncements();
   if (id === 'pageBlocked') loadBlocked();
   if (id === 'pageQuotas') loadQuotas();
+  if (id === 'pageSettings') loadEmailStatus();
+}
+async function loadEmailStatus() {
+  const el = document.getElementById('emailStatus');
+  if (!el) return;
+  try {
+    const r = await fetch(MAIN_APP_URL + '/api/email-status', { cache: 'no-store' });
+    const j = await r.json();
+    el.innerHTML = j.enabled
+      ? `<span class="badge badge-active">Live · ${escapeHtml(j.provider)}</span> — ${escapeHtml(j.hint)}`
+      : `<span class="badge badge-pending">In-app only</span> — ${escapeHtml(j.hint)}`;
+  } catch (e) {
+    el.textContent = 'Could not check. The main app may be offline.';
+  }
 }
 async function refreshData() { loadAll(); showToast('Refreshed ✓'); }
 async function loadAll() {
@@ -832,18 +857,25 @@ async function moderateVideoAdmin(id, status, note) {
       } catch (e) { /* notification is best-effort */ }
     }
     // Email the student too. /api/notify on the main app verifies this admin session.
-    if (v.email) {
+    let emailNote = '';
+    if (v.email && !/@studynest\.local$/i.test(v.email)) {
       const subject = status === 'approved' ? 'Your StudyNest video was approved 🎉' : 'Your StudyNest video was reviewed';
       const text = status === 'approved'
         ? `Good news — “${v.title || 'Your video'}” has been approved and is now live in the StudyNest video library. Open StudyNest → Videos to see it.`
         : `“${v.title || 'Your video'}” was not approved.${note ? '\n\nReason: ' + note : ''}\n\nYou can edit it and submit again from StudyNest → Videos.`;
-      fetch(MAIN_APP_URL + '/api/notify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + adminToken },
-        body: JSON.stringify({ to: v.email, subject, text })
-      }).catch(() => {});
+      try {
+        const r = await fetch(MAIN_APP_URL + '/api/notify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + adminToken },
+          body: JSON.stringify({ to: v.email, subject, text })
+        });
+        const j = await r.json();
+        emailNote = j.ok ? ' · email sent' : j.skipped ? ' · email not configured' : ' · email failed';
+      } catch (e) { emailNote = ' · email retry failed'; }
+    } else if (v.email) {
+      emailNote = ' · no deliverable email on file';
     }
-    showToast(status === 'approved' ? 'Video approved and published ✓' : 'Video declined.');
+    showToast((status === 'approved' ? 'Video approved and published ✓' : 'Video declined.') + emailNote);
     loadVideos();
   } catch (e) { showToast('Could not update the video: ' + e.message, 'error'); }
 }
