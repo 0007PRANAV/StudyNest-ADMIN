@@ -214,6 +214,7 @@
       <div class="nav-item" onclick="showPage('pageAnnouncements', this)">📢 Announcements</div>
       <div class="nav-item" onclick="showPage('pageBlocked', this)">🚫 Blocked</div>
       <div class="nav-item" onclick="showPage('pageQuotas', this)">📊 Quotas</div>
+      <div class="nav-item" onclick="showPage('pageAudit', this)">🛡️ Audit Log</div>
       <div class="nav-item" onclick="showPage('pageSettings', this)">⚙️ Settings</div>
     </div>
     <div class="sidebar-footer">
@@ -428,6 +429,29 @@
           <tbody id="videosTableBody"></tbody>
         </table>
       </div>
+
+      <div class="modal-overlay" id="declineModal" role="dialog" aria-modal="true" aria-labelledby="declineModalTitle" onclick="if (event.target === this) closeDeclineModal()">
+        <div class="modal">
+          <button class="modal-close" onclick="closeDeclineModal()" aria-label="Close">✕</button>
+          <div class="modal-title" id="declineModalTitle">❌ Decline video</div>
+          <p class="text-muted" style="line-height:1.6;margin-bottom:14px;">
+            Pick a quick reason or write your own. The student will see this reason in the notification and email.
+          </p>
+          <label>Quick reasons</label>
+          <div class="btn-group mb-16" id="declineTemplates">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="chooseDeclineTemplate(0)">Off-topic or low quality</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="chooseDeclineTemplate(1)">Please add clearer source/attribution</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="chooseDeclineTemplate(2)">Broken link or unplayable file</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="chooseDeclineTemplate(3)">Duplicate submission</button>
+          </div>
+          <label for="declineNote">Reason shown to the student</label>
+          <input type="text" id="declineNote" maxlength="300" placeholder="Write a short, clear reason…" onkeydown="if (event.key === 'Enter') { event.preventDefault(); confirmDecline(); }">
+          <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" onclick="closeDeclineModal()">Cancel</button>
+            <button type="button" class="btn btn-danger" onclick="confirmDecline()">Decline video</button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Library -->
@@ -456,6 +480,29 @@
         <table>
           <thead><tr><th>Title</th><th>Author</th><th>Category</th><th>Link</th><th>Actions</th></tr></thead>
           <tbody id="libraryTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Audit Log -->
+    <div class="page" id="pageAudit">
+      <div class="header">
+        <div class="header-title">🛡️ Audit Log</div>
+        <div class="header-actions">
+          <button class="btn btn-ghost" onclick="loadAudit()">Refresh</button>
+        </div>
+      </div>
+      <div class="card" style="border-color:#9e6a03;">
+        <div style="font-size:0.85rem;color:#8b949e;line-height:1.6;">
+          Every moderation decision is recorded here with the admin who made it — approvals, declines, role changes, suspensions and deletions. The newest 100 entries are shown.
+        </div>
+      </div>
+      <div class="table-wrap" style="margin-top:16px;">
+        <table>
+          <thead>
+            <tr><th>Time</th><th>Admin</th><th>Action</th><th>Target</th><th>Details</th></tr>
+          </thead>
+          <tbody id="auditBody"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -504,6 +551,7 @@
         <div class="card-title">Database Tables</div>
         <div style="font-size: 0.85rem; color: #8b949e; margin-bottom: 12px;">
           All StudyNest core tables are managed via Supabase RLS policies.
+          <br>🛡️ <b>Audit logging is active</b> — every moderation decision is recorded and can be reviewed on the Audit Log page.
         </div>
         <table style="font-size: 0.8rem;">
           <thead>
@@ -522,6 +570,7 @@
             <tr><td>blocked_users</td><td><span class="badge badge-active">Enabled</span></td><td>Blocker only</td></tr>
             <tr><td>reports</td><td><span class="badge badge-active">Enabled</span></td><td>Reporter / Reported / Admin</td></tr>
             <tr><td>user_quotas</td><td><span class="badge badge-active">Enabled</span></td><td>Owner / Admin</td></tr>
+            <tr><td>audit_log</td><td><span class="badge badge-active">Enabled</span></td><td>Admin read / write</td></tr>
           </tbody>
         </table>
       </div>
@@ -728,6 +777,7 @@ function showPage(id, btn) {
   if (id === 'pageAnnouncements') loadAnnouncements();
   if (id === 'pageBlocked') loadBlocked();
   if (id === 'pageQuotas') loadQuotas();
+  if (id === 'pageAudit') loadAudit();
   if (id === 'pageSettings') loadEmailStatus();
 }
 async function loadEmailStatus() {
@@ -746,6 +796,57 @@ async function loadEmailStatus() {
 async function refreshData() { loadAll(); showToast('Refreshed ✓'); }
 async function loadAll() {
   await Promise.all([loadUsers(), loadVideos(), loadLibrary(), loadReports(), loadAnnouncements(), loadBlocked(), loadQuotas(), loadDashboard()]);
+}
+
+// ===== AUDIT LOG =====
+async function loadAudit() {
+  const body = document.getElementById('auditBody');
+  if (!body) return;
+  body.innerHTML = '<tr><td colspan="5" class="empty">Loading…</td></tr>';
+  try {
+    const rows = await apiGet('/rest/v1/audit_log?select=*&order=created_at.desc&limit=100');
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="5" class="empty"><div class="empty-icon">🛡️</div><p>No audit entries yet.</p><p>Moderation decisions will appear here. If this table is missing, run the new audit_log migration in the Supabase SQL editor first.</p></td></tr>';
+      return;
+    }
+    body.innerHTML = rows.map(a => {
+      const when = a.created_at ? new Date(a.created_at).toLocaleString() : '-';
+      const action = String(a.action || '');
+      const mine = !!(adminUser && a.admin_id === adminUser.id);
+      const who = mine ? 'You' : (a.admin_id ? aiClip(a.admin_id, 8) + '…' : 'Unknown');
+      let badge = 'badge-reviewed';
+      if (/approved|active|success|completed|unsuspended/.test(action)) badge = 'badge-active';
+      else if (/declined|suspended|deleted|blocked|failed/.test(action)) badge = 'badge-suspended';
+      else if (/pending/.test(action)) badge = 'badge-pending';
+      return `<tr>
+        <td>${escapeHtml(when)}</td>
+        <td><span title="${escapeHtml(a.admin_id || '')}">${escapeHtml(who)}</span></td>
+        <td><span class="badge ${badge}">${escapeHtml(action)}</span></td>
+        <td>${a.target ? escapeHtml(aiClip(a.target, 60)) : '-'}</td>
+        <td>${a.detail ? escapeHtml(aiClip(a.detail, 240)) : '-'}</td>
+      </tr>`;
+    }).join('');
+  } catch (e) {
+    body.innerHTML = `<tr><td colspan="5" class="empty">Could not load the audit log: ${escapeHtml(e.message)}<br><br>Run the new <b>audit_log</b> migration in the Supabase SQL editor first.</td></tr>`;
+  }
+}
+
+async function logAudit(action, target, detail) {
+  try {
+    const adminId = (adminUser && adminUser.id) || localStorage.getItem('sb_uid') || localStorage.getItem('admin_uid');
+    if (!adminId) return;
+    const r = await fetch(SUPABASE_URL + '/rest/v1/audit_log', {
+      method: 'POST',
+      headers: Object.assign(headers(true), { Prefer: 'return=minimal' }),
+      body: JSON.stringify({
+        admin_id: adminId,
+        action: String(action || ''),
+        target: String(target == null ? '' : target),
+        detail: String(detail == null ? '' : detail)
+      })
+    });
+    if (!r.ok) { /* audit logging is best-effort */ }
+  } catch (e) { /* audit logging is best-effort */ }
 }
 
 // ===== DASHBOARD =====
@@ -831,11 +932,52 @@ async function loadVideos() {
   }
 }
 async function approveVideo(id) { return moderateVideoAdmin(id, 'approved', ''); }
-async function declineVideo(id) {
-  const note = prompt('Why is this video being declined? The student will see this.');
-  if (note === null) return;
-  return moderateVideoAdmin(id, 'declined', note);
+
+const DECLINE_TEMPLATES = [
+  'Off-topic or low quality',
+  'Please add clearer source/attribution',
+  'Broken link or unplayable file',
+  'Duplicate submission'
+];
+let declineTargetId = '';
+
+function openDeclineModal(id) {
+  declineTargetId = id;
+  const input = document.getElementById('declineNote');
+  const modal = document.getElementById('declineModal');
+  if (!input || !modal) return;
+  input.value = DECLINE_TEMPLATES[0];
+  modal.classList.add('open');
+  input.focus();
+  input.select();
 }
+function closeDeclineModal() {
+  const modal = document.getElementById('declineModal');
+  if (modal) modal.classList.remove('open');
+  declineTargetId = '';
+}
+function chooseDeclineTemplate(i) {
+  const input = document.getElementById('declineNote');
+  if (!input || !DECLINE_TEMPLATES[i]) return;
+  input.value = DECLINE_TEMPLATES[i];
+  input.focus();
+}
+async function confirmDecline() {
+  const id = declineTargetId;
+  const input = document.getElementById('declineNote');
+  const note = ((input && input.value) || '').trim() || DECLINE_TEMPLATES[0];
+  closeDeclineModal();
+  if (id) return moderateVideoAdmin(id, 'declined', note);
+}
+document.addEventListener('keydown', e => {
+  const modal = document.getElementById('declineModal');
+  if (modal && modal.classList.contains('open') && e.key === 'Escape') {
+    e.stopPropagation();
+    closeDeclineModal();
+  }
+}, true);
+
+async function declineVideo(id) { openDeclineModal(id); }
 async function setVideoStatus(id, status) { return moderateVideoAdmin(id, status, ''); }
 async function moderateVideoAdmin(id, status, note) {
   const v = videoCache.find(x => x.id === id) || {};
@@ -843,6 +985,8 @@ async function moderateVideoAdmin(id, status, note) {
     await apiPatch('/rest/v1/video_submissions?id=eq.' + encodeURIComponent(id), {
       status, admin_note: note || '', reviewed_by: adminUser && adminUser.id, reviewed_at: new Date().toISOString()
     });
+    const auditAction = status === 'approved' ? 'video_approved' : status === 'declined' ? 'video_declined' : 'video_' + status;
+    await logAudit(auditAction, id, `Title: ${v.title || 'Untitled'}${note ? ' | Reason: ' + note : ''}`);
     if (v.user_id) {
       try {
         await apiPost('/rest/v1/notifications', {
@@ -884,6 +1028,7 @@ async function deleteVideo(id) {
   const v = videoCache.find(x => x.id === id) || {};
   try {
     await apiDelete('/rest/v1/video_submissions?id=eq.' + encodeURIComponent(id));
+    await logAudit('video_deleted', id, `Deleted submission: ${v.title || 'Untitled'}`);
     if (v.storage_path) {
       fetch(SUPABASE_URL + '/storage/v1/object/videos/' + v.storage_path, { method: 'DELETE', headers: headers(true) }).catch(() => {});
     }
@@ -931,7 +1076,7 @@ async function addLibraryBook() {
 }
 async function deleteLibraryBook(id) {
   if (!confirm('Remove this book from the shared library?')) return;
-  try { await apiDelete('/rest/v1/library_books?id=eq.' + encodeURIComponent(id)); showToast('Book removed.'); loadLibrary(); }
+  try { await apiDelete('/rest/v1/library_books?id=eq.' + encodeURIComponent(id)); await logAudit('library_book_deleted', id, `Removed library book ${id}`); showToast('Book removed.'); loadLibrary(); }
   catch (e) { showToast('Delete failed: ' + e.message, 'error'); }
 }
 
@@ -1052,7 +1197,7 @@ function editAnnouncement(id, title, body) {
 }
 async function deleteAnnouncement(id) {
   if (!confirm('Delete this announcement?')) return;
-  try { await apiDelete('/rest/v1/announcements?id=eq.' + id); loadAnnouncements(); loadDashboard(); showToast('Deleted ✓'); } catch (e) { showToast('Delete failed: ' + e.message, 'error'); }
+  try { await apiDelete('/rest/v1/announcements?id=eq.' + id); await logAudit('announcement_deleted', id, `Deleted announcement: ${(cache.announcements.find(a => a.id === id) || {}).title || id}`); loadAnnouncements(); loadDashboard(); showToast('Deleted ✓'); } catch (e) { showToast('Delete failed: ' + e.message, 'error'); }
 }
 
 // ===== BLOCKED =====
@@ -1072,7 +1217,7 @@ async function loadBlocked() {
 }
 async function unblockUser(blockerId, blockedId) {
   if (!confirm('Unblock this user?')) return;
-  try { await apiDelete('/rest/v1/blocked_users?blocker_id=eq.' + blockerId + '&blocked_id=eq.' + blockedId); loadBlocked(); showToast('Unblocked ✓'); } catch (e) { showToast('Unblock failed: ' + e.message, 'error'); }
+  try { await apiDelete('/rest/v1/blocked_users?blocker_id=eq.' + blockerId + '&blocked_id=eq.' + blockedId); await logAudit('user_unblocked', blockedId, `Unblocked by ${blockerId}`); loadBlocked(); showToast('Unblocked ✓'); } catch (e) { showToast('Unblock failed: ' + e.message, 'error'); }
 }
 
 // ===== QUOTAS =====
@@ -1097,23 +1242,23 @@ async function loadQuotas() {
 async function toggleAdminUser(id, currentRole) {
   const newRole = currentRole === 'admin' ? 'student' : 'admin';
   if (!confirm(`Make @user a ${newRole}?`)) return;
-  try { await apiPatch('/rest/v1/profiles?id=eq.' + id, { role: newRole }); loadUsers(); loadDashboard(); showToast('Role updated ✓'); }
+  try { await apiPatch('/rest/v1/profiles?id=eq.' + id, { role: newRole }); await logAudit(newRole === 'admin' ? 'user_made_admin' : 'user_admin_removed', id, `Role changed to ${newRole}`); loadUsers(); loadDashboard(); showToast('Role updated ✓'); }
   catch (e) { showToast(/role|permission|policy|admin/i.test(e.message) ? 'Run RUN_ALL_FIXES.sql in Supabase once to allow admin role changes.' : 'Failed: ' + e.message, 'error'); }
 }
 async function toggleSuspendUser(id, suspended) {
   const action = suspended ? 'unsuspend' : 'suspend';
   if (!confirm(`${action} this user?`)) return;
-  try { await apiPatch('/rest/v1/profiles?id=eq.' + id, { suspended: !suspended }); loadUsers(); loadDashboard(); showToast(`User ${action}ed ✓`); }
+  try { await apiPatch('/rest/v1/profiles?id=eq.' + id, { suspended: !suspended }); await logAudit(action === 'suspend' ? 'user_suspended' : 'user_unsuspended', id, `Suspended: ${!suspended}`); loadUsers(); loadDashboard(); showToast(`User ${action}ed ✓`); }
   catch (e) { showToast(/suspended|column|schema|permission|policy/i.test(e.message) ? 'Run RUN_ALL_FIXES.sql in Supabase once to enable suspension.' : 'Failed: ' + e.message, 'error'); }
 }
 async function deleteUser(id, username) {
   if (!confirm(`Delete @${username}? This cannot be undone.`)) return;
   if (!confirm('Type DELETE to confirm:')) return; // double confirm simplified
-  try { await apiDelete('/rest/v1/profiles?id=eq.' + id); loadUsers(); loadDashboard(); showToast('User deleted ✓'); }
+  try { await apiDelete('/rest/v1/profiles?id=eq.' + id); await logAudit('user_deleted', id, `Deleted @${username || 'user'}`); loadUsers(); loadDashboard(); showToast('User deleted ✓'); }
   catch (e) { showToast(/permission|policy/i.test(e.message) ? 'Run RUN_ALL_FIXES.sql in Supabase once to allow admin deletes.' : 'Delete failed: ' + e.message, 'error'); }
 }
 async function resolveReport(id, status) {
-  try { await apiPatch('/rest/v1/reports?id=eq.' + id, { status }); loadReports(); loadDashboard(); showToast(`Report ${status} ✓`); } catch (e) { showToast('Failed: ' + e.message, 'error'); }
+  try { await apiPatch('/rest/v1/reports?id=eq.' + id, { status }); await logAudit('report_' + status, id, `Report marked ${status}`); loadReports(); loadDashboard(); showToast(`Report ${status} ✓`); } catch (e) { showToast('Failed: ' + e.message, 'error'); }
 }
 
 // ===== UTILS =====
