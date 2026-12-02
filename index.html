@@ -540,10 +540,11 @@
         <div class="card-title">📧 Email delivery</div>
         <div id="emailStatus" style="font-size:0.85rem;color:#8b949e;margin-bottom:12px;">Checking…</div>
         <div style="font-size:0.8rem;color:#8b949e;line-height:1.7;">
-          Students always get an in-app 🔔 notification. To also send a real email on approve/decline, add <b>one</b> of these in the main app's Vercel → Settings → Environment Variables, then redeploy:
-          <br>• <code>RESEND_API_KEY</code> + <code>NOTIFY_FROM</code> (recommended, free tier available)<br>
-          • <code>BREVO_API_KEY</code> + <code>NOTIFY_FROM</code><br>
+          Students always get an in-app 🔔 notification. To also send a real email on approve/decline, add <b>one or more</b> of these in the main app's Vercel → Settings → Environment Variables, then redeploy:
+          <br>• <code>BREVO_API_KEY</code> + <code>NOTIFY_FROM</code> (recommended while there is no domain: verify a sender email in Brevo, no DNS needed)<br>
+          • <code>RESEND_API_KEY</code> + <code>NOTIFY_FROM</code> (best after a domain is verified in Resend)<br>
           • <code>EMAIL_WEBHOOK_URL</code> (any webhook that accepts JSON)
+          <br>Brevo is tried first; if it rejects a send, Resend is tried next.
         </div>
         <button class="btn btn-ghost mt-16" onclick="loadEmailStatus()">Recheck status</button>
       </div>
@@ -786,9 +787,13 @@ async function loadEmailStatus() {
   try {
     const r = await fetch(MAIN_APP_URL + '/api/email-status', { cache: 'no-store' });
     const j = await r.json();
-    el.innerHTML = j.enabled
-      ? `<span class="badge badge-active">Live · ${escapeHtml(j.provider)}</span> — ${escapeHtml(j.hint)}`
-      : `<span class="badge badge-pending">In-app only</span> — ${escapeHtml(j.hint)}`;
+    let badge = j.enabled
+      ? `<span class="badge badge-active">Live · ${escapeHtml(j.provider)}</span>`
+      : `<span class="badge badge-pending">In-app only</span>`;
+    if (j.misconfigured) badge = `<span class="badge badge-pending">Needs sender</span>`;
+    else if (j.sandbox) badge = `<span class="badge badge-pending">Sandbox · ${escapeHtml(j.provider)}</span>`;
+    const fallback = j.fallback ? ` Fallback: ${escapeHtml(j.fallback)}.` : '';
+    el.innerHTML = badge + ' — ' + escapeHtml(j.hint) + escapeHtml(fallback);
   } catch (e) {
     el.textContent = 'Could not check. The main app may be offline.';
   }
